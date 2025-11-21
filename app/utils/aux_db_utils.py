@@ -98,3 +98,35 @@ def get_mod_warning_toggled(
         warning_toggled = entry.ignore_warnings
 
     return warning_toggled
+
+
+def get_mod_tags(
+    settings_controller: SettingsController,
+    uuid: str,
+    aux_db_controller: AuxMetadataController | None,
+    session: Session | None,
+) -> list[str]:
+    """
+    Get tags for a mod from Aux Metadata DB.
+    """
+    metadata_manager = MetadataManager.instance()
+    controller = aux_db_controller or AuxMetadataController.get_or_create_cached_instance(
+        settings_controller.settings.aux_db_path
+    )
+    mod_path = metadata_manager.internal_local_metadata[uuid]["path"]
+
+    def _extract(entry: AuxMetadataEntry | None) -> list[str]:
+        if entry and entry.tags:
+            return [t.tag for t in entry.tags if getattr(t, "tag", None)]
+        return []
+
+    if session is not None:
+        entry = controller.get(session, mod_path)
+        return _extract(entry)
+
+    with controller.Session() as local_session:
+        entry = controller.get(local_session, mod_path)
+        tags = _extract(entry)
+        # Ensure relationships are loaded before closing
+        tags_list = list(tags)
+        return tags_list

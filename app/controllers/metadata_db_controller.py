@@ -6,7 +6,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models.metadata.metadata_db import AuxMetadataEntry, Base
+from app.models.metadata.metadata_db import AuxMetadataEntry, Base, TagsEntry
 from app.models.metadata.metadata_structure import ModType
 from app.utils.steam.steamfiles.wrapper import acf_to_dict
 
@@ -208,6 +208,49 @@ class AuxMetadataController(MetadataDbController):
         """Reset the database by dropping all tables and recreating them."""
         Base.metadata.drop_all(self.engine)
         Base.metadata.create_all(self.engine)
+
+    @staticmethod
+    def set_tags(
+        session: Session, item_path: Path | str, tags: list[str]
+    ) -> list[str]:
+        """
+        Replace the tags for a given mod path.
+
+        :param session: The database session.
+        :param item_path: The key path.
+        :param tags: List of tag strings.
+        :return: The normalized list of tags saved.
+        """
+        if isinstance(item_path, Path):
+            item_path = str(item_path)
+
+        entry = AuxMetadataController.get_or_create(session, item_path)
+        # Normalize tags: strip whitespace, drop empties, deduplicate preserving order
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for tag in tags:
+            cleaned = tag.strip()
+            if not cleaned:
+                continue
+            if cleaned in seen:
+                continue
+            seen.add(cleaned)
+            normalized.append(cleaned)
+
+        tag_objects: list[TagsEntry] = []
+        for tag_text in normalized:
+            tag_obj = (
+                session.query(TagsEntry).filter(TagsEntry.tag == tag_text).first()
+            )
+            if tag_obj is None:
+                tag_obj = TagsEntry(tag=tag_text)
+                session.add(tag_obj)
+                session.flush()
+            tag_objects.append(tag_obj)
+
+        entry.tags = tag_objects
+        session.commit()
+        return [t.tag for t in entry.tags]
 
     @staticmethod
     def update_from_acf(session: Session, acf_path: Path, mod_type: ModType) -> None:

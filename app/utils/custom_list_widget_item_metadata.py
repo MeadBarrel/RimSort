@@ -8,6 +8,7 @@ from app.controllers.metadata_db_controller import AuxMetadataController
 from app.controllers.settings_controller import SettingsController
 from app.utils.aux_db_utils import (
     get_mod_color,
+    get_mod_tags,
     get_mod_user_notes,
     get_mod_warning_toggled,
 )
@@ -30,6 +31,7 @@ class CustomListWidgetItemMetadata:
         filtered: bool = False,
         hidden_by_filter: bool = False,
         user_notes: str = "",
+        tags: list[str] | None = None,
         invalid: bool | None = None,
         mismatch: bool | None = None,
         mod_color: QColor | None = None,
@@ -75,6 +77,12 @@ class CustomListWidgetItemMetadata:
             )
         else:
             self.warning_toggled = warning_toggled
+        if tags is None:
+            self.tags = get_mod_tags(
+                settings_controller, uuid, aux_metadata_controller, aux_metadata_session
+            )
+        else:
+            self.tags = tags
         self.invalid = (
             invalid if invalid is not None else self.get_invalid_by_uuid(uuid)
         )

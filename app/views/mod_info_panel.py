@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QSizePolicy,
     QTextEdit,
     QVBoxLayout,
@@ -118,11 +119,13 @@ class ModInfo:
         self.mod_info_filesystem_time = QHBoxLayout()
         self.mod_info_external_times = QHBoxLayout()
         self.description_layout = QHBoxLayout()
+        self.tags_layout = QHBoxLayout()
         self.notes_layout = QHBoxLayout()
 
         # Add child layouts to base
         self.info_layout.addLayout(self.image_layout, 35)
         self.info_layout.addLayout(self.mod_info_layout, 20)
+        self.info_layout.addLayout(self.tags_layout, 10)
         self.info_layout.addLayout(self.notes_layout, 15)
         self.info_layout.addLayout(self.description_layout, 30)
         self.info_panel_frame.setLayout(self.info_layout)
@@ -242,6 +245,13 @@ class ModInfo:
         self.notes.setPlaceholderText(self.tr("Put your personal mod notes here!"))
         self.notes.textChanged.connect(self.update_user_mod_notes)
         self.notes.setVisible(False)  # Only shows when a mod is selected
+        # Tags input
+        self.tags_label = QLabel(self.tr("Tags:"))
+        self.tags_input = QLineEdit()
+        self.tags_input.setPlaceholderText(self.tr("Comma-separated tags"))
+        self.tags_input.editingFinished.connect(self.update_user_mod_tags)
+        self.tags_label.setVisible(False)
+        self.tags_input.setVisible(False)
         # Add widgets to child layouts
         self.image_layout.addWidget(self.preview_picture)
         self.mod_info_name.addWidget(self.mod_info_name_label, 20)
@@ -278,6 +288,8 @@ class ModInfo:
         self.mod_info_layout.addLayout(self.mod_info_supported_versions)
         self.mod_info_layout.addLayout(self.mod_info_folder_size)
         self.mod_info_layout.addLayout(self.mod_info_path)
+        self.tags_layout.addWidget(self.tags_label)
+        self.tags_layout.addWidget(self.tags_input)
         self.notes_layout.addWidget(self.notes)
         self.mod_info_layout.addLayout(self.mod_info_last_touched)
         self.mod_info_layout.addLayout(self.mod_info_filesystem_time)
@@ -348,6 +360,56 @@ class ModInfo:
                 user_notes=new_notes,
             )
         logger.debug(f"Finished updating notes for UUID: {mod_data['uuid']}")
+
+    def update_user_mod_tags(self) -> None:
+        if self.current_mod_item is None:
+            return
+        raw_text = self.tags_input.text()
+        tags: list[str] = []
+        seen: set[str] = set()
+        for part in raw_text.replace(";", ",").split(","):
+            cleaned = part.strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            tags.append(cleaned)
+
+        mod_data = self.current_mod_item.data(Qt.ItemDataRole.UserRole)
+        mod_data["tags"] = tags
+
+        aux_metadata_controller = AuxMetadataController.get_or_create_cached_instance(
+            self.settings_controller.settings.aux_db_path
+        )
+        uuid = mod_data["uuid"]
+        if not uuid:
+            logger.error("Unable to retrieve uuid when saving tags to Aux DB.")
+            return
+        with aux_metadata_controller.Session() as aux_metadata_session:
+            mod_path = self.metadata_manager.internal_local_metadata[uuid]["path"]
+            saved_tags = aux_metadata_controller.set_tags(
+                aux_metadata_session,
+                mod_path,
+                tags,
+            )
+            mod_data["tags"] = saved_tags
+
+        # Push updated data back to the list item and refresh its widget
+        self.current_mod_item.setData(Qt.ItemDataRole.UserRole, mod_data)
+        list_widget = self.current_mod_item.listWidget()
+        if list_widget:
+            widget = list_widget.itemWidget(self.current_mod_item)
+            if widget and hasattr(widget, "repolish"):
+                widget.repolish(self.current_mod_item)
+
+    def show_user_mod_tags(self, item: CustomListWidgetItem) -> None:
+        self.tags_label.setVisible(True)
+        self.tags_input.setVisible(True)
+        self.current_mod_item = item
+        mod_data = item.data(Qt.ItemDataRole.UserRole)
+        tags_str = ", ".join(mod_data.__dict__.get("tags", []))
+        self.tags_input.blockSignals(True)
+        self.tags_input.setText(tags_str)
+        self.tags_input.blockSignals(False)
 
     def show_user_mod_notes(self, item: CustomListWidgetItem) -> None:
         # Only show notes tab when a mod is selected

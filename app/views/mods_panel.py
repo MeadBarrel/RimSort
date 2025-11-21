@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from datetime import datetime
@@ -33,6 +34,7 @@ from PySide6.QtGui import (
     QIcon,
     QKeyEvent,
     QKeySequence,
+    QPainter,
     QResizeEvent,
 )
 from PySide6.QtWidgets import (
@@ -49,6 +51,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -112,6 +115,7 @@ class ModListItemInner(QWidget):
         settings_controller: SettingsController,
         uuid: str,
         mod_color: QColor,
+        tags: list[str] | None = None,
     ) -> None:
         """
         Initialize the QWidget with mod uuid. Metadata can be accessed via MetadataManager.
@@ -134,10 +138,85 @@ class ModListItemInner(QWidget):
 
         super(ModListItemInner, self).__init__()
 
+        class TagBadgeStrip(QWidget):
+            def __init__(
+                self,
+                color_fn,
+                text_color_fn,
+                parent: QWidget | None = None,
+            ) -> None:
+                super().__init__(parent)
+                self._color_fn = color_fn
+                self._text_color_fn = text_color_fn
+                self._tags: list[str] = []
+                self._padding_h = 6
+                self._padding_v = 2
+                self._spacing = 4
+                self.setContentsMargins(6, 0, 0, 0)
+                self.setSizePolicy(
+                    QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+                )
+
+            def set_tags(self, tags: list[str]) -> None:
+                self._tags = list(tags)
+                fm = QFontMetrics(self.font())
+                min_h = fm.height() + 2 * self._padding_v
+                margins = self.contentsMargins()
+                min_h += margins.top() + margins.bottom()
+                self.setMinimumHeight(min_h)
+                self.updateGeometry()
+                self.update()
+
+            def sizeHint(self) -> QSize:  # type: ignore[override]
+                if not self._tags:
+                    return QSize(0, 0)
+                fm = QFontMetrics(self.font())
+                total_width = 0
+                for idx, tag in enumerate(self._tags):
+                    text_w = fm.horizontalAdvance(tag)
+                    total_width += text_w + 2 * self._padding_h
+                    if idx < len(self._tags) - 1:
+                        total_width += self._spacing
+                height = fm.height() + 2 * self._padding_v
+                margins = self.contentsMargins()
+                total_width += margins.left() + margins.right()
+                height += margins.top() + margins.bottom()
+                return QSize(total_width, height)
+
+            def paintEvent(self, event: QEvent) -> None:  # type: ignore[override]
+                if not self._tags:
+                    return
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                fm = QFontMetrics(self.font())
+                x = self.contentsMargins().left()
+                y = self.contentsMargins().top()
+                for tag in self._tags:
+                    background = self._color_fn(tag)
+                    foreground = self._text_color_fn(background)
+                    text_w = fm.horizontalAdvance(tag)
+                    badge_width = text_w + 2 * self._padding_h
+                    badge_height = fm.height() + 2 * self._padding_v
+                    rect = QRectF(
+                        x,
+                        y,
+                        badge_width,
+                        badge_height,
+                    )
+                    painter.setBrush(background)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.drawRoundedRect(rect, 8, 8)
+                    painter.setPen(foreground)
+                    text_y = y + self._padding_v + fm.ascent()
+                    painter.drawText(x + self._padding_h, text_y, tag)
+                    x += badge_width + self._spacing
+                painter.end()
+
         # Used to handle hover, select etc. behavior for this custom widget
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self._selected = False
         self._hovered = False
+        self.installEventFilter(self)
 
         # Cache MetadataManager instance
         self.metadata_manager = MetadataManager.instance()
@@ -159,6 +238,13 @@ class ModListItemInner(QWidget):
         # Cache the mod color
         self.mod_color: QColor | None = mod_color
 
+        self.tags: list[str] = tags or []
+        self.tags_strip = TagBadgeStrip(
+            color_fn=self.compute_tag_color,
+            text_color_fn=self.get_contrasting_text_color,
+            parent=self,
+        )
+
         # All data, including name, author, package id, dependencies,
         # whether the mod is a workshop mod or expansion, etc is encapsulated
         # in this variable. This is exactly equal to the dict value of a
@@ -173,11 +259,13 @@ class ModListItemInner(QWidget):
         self.main_label = QLabel()
 
         # Visuals
-        self.setToolTip(self.get_tool_tip_text())
+        # Avoid tooltips here to prevent hover flicker when items are first created.
+        self.setToolTip("")
         self.main_item_layout = QHBoxLayout()
         self.main_item_layout.setContentsMargins(0, 0, 0, 0)
         self.main_item_layout.setSpacing(0)
         self.font_metrics = QFontMetrics(self.font())
+        self.build_tag_badges()
 
         # Icons that are conditional
         self.csharp_icon = None
@@ -325,6 +413,10 @@ class ModListItemInner(QWidget):
             self.main_item_layout.addWidget(self.xml_icon, Qt.AlignmentFlag.AlignRight)
         # Compose the layout of our widget and set it to the main layout
         self.main_item_layout.addWidget(self.main_label, Qt.AlignmentFlag.AlignCenter)
+        self.main_item_layout.addWidget(
+            self.tags_strip, Qt.AlignmentFlag.AlignLeft
+        )
+
         if self.settings_controller.settings.show_save_comparison_indicators:
             self.main_item_layout.addWidget(
                 self.in_save_icon_label, Qt.AlignmentFlag.AlignRight
@@ -348,6 +440,9 @@ class ModListItemInner(QWidget):
         if self.errors:
             self.error_icon_label.setToolTip(self.errors)
             self.error_icon_label.setHidden(False)
+
+        # Suppress tooltip popups on all children to avoid flicker while scrolling
+        self._install_tooltip_filter(self)
 
     def enterEvent(self, event: QEnterEvent) -> None:
         self._hovered = True
@@ -391,6 +486,55 @@ class ModListItemInner(QWidget):
                 count += self.count_icons(child)
 
         return count
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            return True
+        return super().event(event)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            return True
+        return super().eventFilter(obj, event)
+
+    def _install_tooltip_filter(self, widget: QWidget) -> None:
+        widget.installEventFilter(self)
+        for child in widget.findChildren(QWidget):
+            child.installEventFilter(self)
+
+    def build_tag_badges(self) -> None:
+        """Create or rebuild tag badge strip based on self.tags."""
+        self.tags_strip.set_tags(self.tags)
+        self.tags_strip.setHidden(len(self.tags) == 0)
+
+    def compute_tag_color(self, tag: str) -> QColor:
+        """
+        Derive a consistent color for a tag string.
+        Uses the SHA-1 digest to map the tag to an HSL color.
+        """
+        digest = hashlib.sha1(tag.encode("utf-8")).digest()
+        hue = (digest[0] / 255) * 359
+        saturation = 160 + digest[1] % 70
+        lightness = 140 + digest[2] % 60
+        color = QColor()
+        color.setHsl(
+            int(hue),
+            min(int(saturation), 255),
+            min(int(lightness), 255),
+        )
+        return color
+
+    def get_contrasting_text_color(self, background: QColor) -> QColor:
+        """Return black or white text based on background luminance."""
+        r, g, b, _ = background.getRgb()
+        luminance = 0.299 * r + 0.587 * g + 0.114 * b
+        return QColor(0, 0, 0) if luminance > 186 else QColor(255, 255, 255)
+
+    def calculate_tags_width(self) -> int:
+        """Approximate width of the rendered tag badge strip."""
+        if self.tags_strip.isHidden():
+            return 0
+        return self.tags_strip.sizeHint().width()
 
     def get_tool_tip_text(self) -> str:
         """
@@ -502,14 +646,19 @@ class ModListItemInner(QWidget):
         # Count the number of QLabel widgets with QIcon and calculate total icon width
         icon_count = self.count_icons(self)
         icon_width = icon_count * 20
+        tags_width = self.calculate_tags_width()
         self.item_width = super().width()
         text_width_needed = QRectF(
             self.font_metrics.boundingRect(self.list_item_name)
         ).width()
-        if text_width_needed > self.item_width - icon_width:
-            available_width = self.item_width - icon_width
+        available_width = self.item_width - icon_width - tags_width
+        if available_width < 0:
+            available_width = 0
+        if text_width_needed > available_width:
             shortened_text = self.font_metrics.elidedText(
-                self.list_item_name, Qt.TextElideMode.ElideRight, int(available_width)
+                self.list_item_name,
+                Qt.TextElideMode.ElideRight,
+                int(available_width),
             )
             self.main_label.setText(str(shortened_text))
         else:
@@ -521,6 +670,11 @@ class ModListItemInner(QWidget):
         Repolish the widget items
         """
         item_data = item.data(Qt.ItemDataRole.UserRole)
+        # Sync tags if they changed
+        item_tags = item_data.__dict__.get("tags", [])
+        if item_tags != self.tags:
+            self.tags = item_tags or []
+            self.build_tag_badges()
         error_tooltip = item_data["errors"]
         warning_tooltip = item_data["warnings"]
         # If an error exists we show an error icon with error tooltip
@@ -1928,6 +2082,7 @@ class ModListWidget(QListWidget):
         alternative = data["alternative"]
         uuid = data["uuid"]
         mod_color = data["mod_color"]
+        tags = data.__dict__.get("tags", [])
         if uuid:
             widget = ModListItemInner(
                 errors_warnings=errors_warnings,
@@ -1940,6 +2095,7 @@ class ModListWidget(QListWidget):
                 settings_controller=self.settings_controller,
                 uuid=uuid,
                 mod_color=mod_color,
+                tags=tags,
             )
             widget.toggle_warning_signal.connect(self.toggle_warning)
             widget.toggle_error_signal.connect(self.toggle_warning)
@@ -2962,6 +3118,7 @@ class ModsPanel(QWidget):
                 self.tr("Author(s)"),
                 self.tr("PublishedFileId"),
                 self.tr("Version"),
+                self.tr("Tags"),
             ]
         )
         # Active mods search layouts
@@ -3105,6 +3262,7 @@ class ModsPanel(QWidget):
                 self.tr("Author(s)"),
                 self.tr("PublishedFileId"),
                 self.tr("Version"),
+                self.tr("Tags"),
             ]
         )
         self.inactive_mods_sort_combobox: QComboBox = QComboBox()
@@ -3306,20 +3464,8 @@ class ModsPanel(QWidget):
             # Show a modal progress dialog for heavy sorts
             is_heavy = sort_key in (ModsPanelSortKey.FOLDER_SIZE,)
             if is_heavy:
-                # Set up dialog
-                dlg = QProgressDialog(
-                    self.tr("Calculating folder sizes..."),
-                    "",
-                    0,
-                    len(current_uuids),
-                    self,
-                )
-                dlg.setWindowModality(Qt.WindowModality.WindowModal)
-                dlg.setMinimumDuration(0)
-                dlg.setCancelButton(None)
-                dlg.setAutoClose(True)
-                dlg.setAutoReset(True)
-                dlg.setValue(0)
+                # Skip creating a progress dialog entirely to avoid popup flicker
+                dlg: QProgressDialog | None = None
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
                 # Start worker thread
@@ -3336,7 +3482,6 @@ class ModsPanel(QWidget):
                 thr.start()
 
                 self._size_progress_dialog = dlg
-                dlg.show()
             else:
                 # Fast path for other sort keys
                 # Apply order by passing flag to sort_uuids via recreate_mod_list_and_sort
@@ -3639,6 +3784,8 @@ class ModsPanel(QWidget):
             search_filter = "publishedfileid"
         elif _filter.currentText() == self.tr("Version"):
             search_filter = "version"
+        elif _filter.currentText() == self.tr("Tags"):
+            search_filter = "tags"
         # Filter the list using any search and filter state
         num_filtered = 0
         num_unfiltered = 0
@@ -3676,6 +3823,25 @@ class ModsPanel(QWidget):
                 if not versions or not any(
                     pattern.lower() in v.lower() for v in versions
                 ):
+                    item_filtered = True
+            elif search_filter == "tags" and pattern:
+                tags_list = item_data.__dict__.get("tags", [])
+                tags_lower = [t.lower() for t in tags_list if isinstance(t, str)]
+                terms = [
+                    t.strip().lower()
+                    for t in pattern.replace(",", " ").split()
+                    if t.strip()
+                ]
+                include_terms: list[str] = []
+                exclude_terms: list[str] = []
+                for term in terms:
+                    if term.startswith("-") and len(term) > 1:
+                        exclude_terms.append(term[1:])
+                    else:
+                        include_terms.append(term)
+                if include_terms and not all(term in tags_lower for term in include_terms):
+                    item_filtered = True
+                if any(term in tags_lower for term in exclude_terms):
                     item_filtered = True
             elif (
                 pattern
